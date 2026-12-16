@@ -11,6 +11,7 @@
     canvas { display: block; width: 100vw; height: 100vh; }
   </style>
   <script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.160.0/examples/js/loaders/GLTFLoader.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/@mediapipe/pose/pose.js"></script>
 </head>
 <body>
@@ -29,6 +30,10 @@
     document.body.appendChild(renderer.domElement);
 
     scene.add(new THREE.AmbientLight(0xffffff, 1.2));
+    const dirLight = new THREE.DirectionalLight(0xffffff, 1.5);
+    dirLight.position.set(2, 5, 3);
+    scene.add(dirLight);
+
     const grid = new THREE.GridHelper(6, 12);
     scene.add(grid);
 
@@ -40,6 +45,29 @@
       scene.add(m);
       joints.push(m);
     }
+
+    let robotModel = null;
+    const bones = {};
+    const loader = new THREE.GLTFLoader();
+
+    loader.load(
+      './scifi-robot-rigged.glb',
+      (gltf) => {
+        robotModel = gltf.scene;
+        robotModel.position.set(0, 0, 0);
+        robotModel.scale.set(1, 1, 1);
+        scene.add(robotModel);
+
+        robotModel.traverse((obj) => {
+          if (obj.isBone) {
+            bones[obj.name] = obj;
+          }
+        });
+        console.log('Bones loaded:', Object.keys(bones));
+      },
+      undefined,
+      (err) => console.error('Gagal memuat GLB:', err)
+    );
 
     const vid = document.getElementById("vid");
     const vidInput = document.getElementById("vidInput");
@@ -59,11 +87,22 @@
     const pose = new Pose({
       locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/pose/${file}`
     });
-    pose.setOptions({ modelComplexity: 1, minDetectionConfidence: 0.5, minTrackingConfidence: 0.5 });
-    pose.onResults((res) => {
-      if (!res.poseWorldLandmarks) return;
-      res.poseWorldLandmarks.forEach((lm, idx) => {
-        joints[idx].position.set(lm.x * 1.5, -lm.y * 1.5 + 1.2, -lm.z * 1.5);
+
+    pose.setOptions({
+      modelComplexity: 1,
+      minDetectionConfidence: 0.5,
+      minTrackingConfidence: 0.5
+    });
+
+    pose.onResults((results) => {
+      if (!results.poseLandmarks) return;
+      results.poseLandmarks.forEach((lm, idx) => {
+        if (!joints[idx]) return;
+        joints[idx].position.set(
+          (lm.x - 0.5) * 2,
+          -(lm.y - 0.5) * 2 + 1,
+          -lm.z * 2
+        );
       });
     });
 
@@ -75,7 +114,12 @@
       requestAnimationFrame(loop);
     }
     loop();
+
+    addEventListener("resize", () => {
+      camera.aspect = innerWidth / innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(innerWidth, innerHeight);
+    });
   </script>
 </body>
 </html>
-            
