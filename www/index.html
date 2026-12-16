@@ -45,8 +45,8 @@
     scene.background = new THREE.Color(0x1b1f27);
 
     const camera = new THREE.PerspectiveCamera(48, innerWidth / innerHeight, 0.1, 100);
-    camera.position.set(0, 1.2, 5.2);
-    camera.lookAt(0, 0.95, 0);
+    camera.position.set(0, 1.15, 6.2);
+    camera.lookAt(0, 0.9, 0);
 
     const renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setSize(innerWidth, innerHeight);
@@ -113,23 +113,11 @@
         const model = gltf.scene;
         robotModel = model;
 
-        // Sembunyikan mesh kotak/penghalang yang menutupi karakter
+        // Kumpulkan semua mesh lalu sembunyikan mesh kotak/penghalang non-skinned yang ukurannya menyimpang
+        const allMeshes = [];
         model.traverse((obj) => {
           if (obj.isMesh) {
-            const n = (obj.name || "").toLowerCase();
-            const b = new THREE.Box3().setFromObject(obj);
-            const s = b.getSize(new THREE.Vector3());
-            const isHugeBox = s.x > 4 || s.y > 4 || s.z > 4;
-            if (
-              n.includes("cube") ||
-              n.includes("box") ||
-              n.includes("blocker") ||
-              n.includes("bounds") ||
-              n.includes("quad") ||
-              isHugeBox
-            ) {
-              obj.visible = false;
-            }
+            allMeshes.push(obj);
           }
           if (obj.isBone) {
             bones.push(obj);
@@ -138,20 +126,44 @@
           }
         });
 
-        // Skala karakter agar tinggi sekitar 1.8 unit di atas lantai y = 0
+        for (const m of allMeshes) {
+          const n = (m.name || "").toLowerCase();
+          const b = new THREE.Box3().setFromObject(m);
+          const s = b.getSize(new THREE.Vector3());
+          const vol = s.x * s.y * s.z;
+          // Mesh kotak hitam besar biasanya bukan SkinnedMesh karakter dan punya volume sangat besar atau aspek kotak rata
+          const isSuspiciousBox =
+            !m.isSkinnedMesh &&
+            (n.includes("cube") ||
+              n.includes("box") ||
+              n.includes("blocker") ||
+              n.includes("bounds") ||
+              n.includes("quad") ||
+              n.includes("plane") ||
+              vol > 8 ||
+              (s.x > 1.5 && s.y > 1.5));
+
+          if (isSuspiciousBox) {
+            m.visible = false;
+          }
+        }
+
+        // Hitung tinggi karakter hanya dari mesh yang terlihat
         const visBox = new THREE.Box3();
-        model.traverse((obj) => {
-          if (obj.isMesh && obj.visible) visBox.expandByObject(obj);
+        allMeshes.forEach((m) => {
+          if (m.visible) visBox.expandByObject(m);
         });
+
         const visSize = visBox.isEmpty() ? new THREE.Vector3(1, 1.8, 1) : visBox.getSize(new THREE.Vector3());
         const height = visSize.y || Math.max(visSize.x, visSize.z) || 1;
         model.scale.setScalar(1.8 / height);
         model.updateMatrixWorld(true);
 
         const scaledBox = new THREE.Box3();
-        model.traverse((obj) => {
-          if (obj.isMesh && obj.visible) scaledBox.expandByObject(obj);
+        allMeshes.forEach((m) => {
+          if (m.visible) scaledBox.expandByObject(m);
         });
+
         if (!scaledBox.isEmpty()) {
           const center = scaledBox.getCenter(new THREE.Vector3());
           model.position.set(-center.x, -scaledBox.min.y, -center.z);
@@ -282,7 +294,7 @@
         if (mapped.pelvis && robotModel) {
           const basePelvis = restPos.get(mapped.pelvis.name);
           if (basePelvis) {
-            mapped.pelvis.position.x = basePelvis.x + (midHip.x) * 0.25;
+            mapped.pelvis.position.x = basePelvis.x + midHip.x * 0.25;
           }
         }
       }
