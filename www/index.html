@@ -44,17 +44,18 @@
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x1b1f27);
 
+    // Kamera lebih jauh agar seluruh robot (kepala sampai kaki) terlihat
     const camera = new THREE.PerspectiveCamera(48, innerWidth / innerHeight, 0.1, 100);
-    camera.position.set(0, 1.15, 6.2);
-    camera.lookAt(0, 0.9, 0);
+    camera.position.set(0, 1.35, 7.6);
+    camera.lookAt(0, 1.05, 0);
 
     const renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setSize(innerWidth, innerHeight);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     document.body.appendChild(renderer.domElement);
 
-    scene.add(new THREE.AmbientLight(0xffffff, 1.8));
-    const dirLight = new THREE.DirectionalLight(0xffffff, 2.4);
+    scene.add(new THREE.AmbientLight(0xffffff, 1.9));
+    const dirLight = new THREE.DirectionalLight(0xffffff, 2.5);
     dirLight.position.set(2, 6, 4);
     scene.add(dirLight);
 
@@ -90,9 +91,7 @@
     const bones = [];
     const restQuats = new Map();
     const restPos = new Map();
-    const boneRestDirs = new Map();
     let mapped = {};
-    let robotModel = null;
 
     function findBone(candidates) {
       for (const name of candidates) {
@@ -111,14 +110,10 @@
       "./scifi-robot-rigged.glb",
       (gltf) => {
         const model = gltf.scene;
-        robotModel = model;
 
-        // Kumpulkan semua mesh lalu sembunyikan mesh kotak/penghalang non-skinned yang ukurannya menyimpang
         const allMeshes = [];
         model.traverse((obj) => {
-          if (obj.isMesh) {
-            allMeshes.push(obj);
-          }
+          if (obj.isMesh) allMeshes.push(obj);
           if (obj.isBone) {
             bones.push(obj);
             restQuats.set(obj.name, obj.quaternion.clone());
@@ -131,59 +126,32 @@
           const b = new THREE.Box3().setFromObject(m);
           const s = b.getSize(new THREE.Vector3());
           const vol = s.x * s.y * s.z;
-          // Mesh kotak hitam besar biasanya bukan SkinnedMesh karakter dan punya volume sangat besar atau aspek kotak rata
-          const isSuspiciousBox =
+          if (
             !m.isSkinnedMesh &&
-            (n.includes("cube") ||
-              n.includes("box") ||
-              n.includes("blocker") ||
-              n.includes("bounds") ||
-              n.includes("quad") ||
-              n.includes("plane") ||
-              vol > 8 ||
-              (s.x > 1.5 && s.y > 1.5));
-
-          if (isSuspiciousBox) {
+            (n.includes("cube") || n.includes("box") || n.includes("blocker") || n.includes("bounds") || n.includes("quad") || n.includes("plane") || vol > 8)
+          ) {
             m.visible = false;
           }
         }
 
-        // Hitung tinggi karakter hanya dari mesh yang terlihat
         const visBox = new THREE.Box3();
         allMeshes.forEach((m) => {
           if (m.visible) visBox.expandByObject(m);
         });
-
         const visSize = visBox.isEmpty() ? new THREE.Vector3(1, 1.8, 1) : visBox.getSize(new THREE.Vector3());
         const height = visSize.y || Math.max(visSize.x, visSize.z) || 1;
-        model.scale.setScalar(1.8 / height);
+        model.scale.setScalar(1.85 / height);
         model.updateMatrixWorld(true);
 
         const scaledBox = new THREE.Box3();
         allMeshes.forEach((m) => {
           if (m.visible) scaledBox.expandByObject(m);
         });
-
         if (!scaledBox.isEmpty()) {
           const center = scaledBox.getCenter(new THREE.Vector3());
           model.position.set(-center.x, -scaledBox.min.y, -center.z);
         }
         scene.add(model);
-        model.updateMatrixWorld(true);
-
-        // Simpan arah awal tiap bone ke child pertamanya
-        bones.forEach((b) => {
-          if (b.children.length > 0) {
-            const pWorld = new THREE.Vector3();
-            const cWorld = new THREE.Vector3();
-            b.getWorldPosition(pWorld);
-            b.children[0].getWorldPosition(cWorld);
-            const dir = cWorld.sub(pWorld);
-            if (dir.lengthSq() > 0.00001) {
-              boneRestDirs.set(b.name, dir.normalize());
-            }
-          }
-        });
 
         mapped = {
           pelvis: findBone(["pelvis", "hips", "root"]),
@@ -213,27 +181,15 @@
     );
 
     const targetQuats = new Map();
+    const targetPelvisPos = new THREE.Vector3();
+    let hasPelvisTarget = false;
 
-    function aimBoneToTarget(bone, fromPos, toPos) {
-      if (!bone || !fromPos || !toPos) return;
-      const desiredWorldDir = new THREE.Vector3().subVectors(toPos, fromPos);
-      if (desiredWorldDir.lengthSq() < 0.00001) return;
-      desiredWorldDir.normalize();
-
+    function applyBoneAngle(bone, rx, ry, rz) {
+      if (!bone) return;
       const rest = restQuats.get(bone.name);
       if (!rest) return;
-
-      const restDir = boneRestDirs.get(bone.name) || new THREE.Vector3(0, -1, 0);
-      const worldDelta = new THREE.Quaternion().setFromUnitVectors(restDir, desiredWorldDir);
-
-      const parentWorldQuat = new THREE.Quaternion();
-      if (bone.parent) {
-        bone.parent.getWorldQuaternion(parentWorldQuat);
-      }
-      const invParentWorld = parentWorldQuat.clone().invert();
-      const localDelta = invParentWorld.clone().multiply(worldDelta).multiply(parentWorldQuat);
-
-      targetQuats.set(bone.name, localDelta.multiply(rest));
+      const delta = new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, ry, rz, "XYZ"));
+      targetQuats.set(bone.name, rest.clone().multiply(delta));
     }
 
     const vid = document.getElementById("vid");
@@ -270,8 +226,8 @@
       lm.forEach((pt, idx) => {
         if (!joints[idx]) return;
         joints[idx].position.set(
-          (pt.x - 0.5) * 2.0,
-          -(pt.y - 0.5) * 2.0 + 1.0,
+          (pt.x - 0.5) * 2.2,
+          -(pt.y - 0.5) * 2.2 + 1.1,
           -pt.z * 1.5
         );
       });
@@ -286,23 +242,41 @@
       });
 
       if (lm[11] && lm[12] && lm[23] && lm[24]) {
-        const midShoulder = new THREE.Vector3().addVectors(joints[11].position, joints[12].position).multiplyScalar(0.5);
-        const midHip = new THREE.Vector3().addVectors(joints[23].position, joints[24].position).multiplyScalar(0.5);
+        const hipMidX = ((lm[23].x + lm[24].x) * 0.5 - 0.5) * 0.8;
+        const hipMidY = -((lm[23].y + lm[24].y) * 0.5 - 0.5) * 0.4;
+        const shoulderTilt = THREE.MathUtils.clamp((lm[11].y - lm[12].y) * 1.6, -0.7, 0.7);
+        const torsoLean = THREE.MathUtils.clamp(((lm[11].y + lm[12].y) * 0.5 - (lm[23].y + lm[24].y) * 0.5 + 0.35) * 1.5, -0.7, 0.7);
 
-        aimBoneToTarget(mapped.spine, midHip, midShoulder);
+        applyBoneAngle(mapped.spine, torsoLean, 0, shoulderTilt);
+        applyBoneAngle(mapped.head, -torsoLean * 0.5, 0, -shoulderTilt * 0.5);
 
-        if (mapped.pelvis && robotModel) {
-          const basePelvis = restPos.get(mapped.pelvis.name);
-          if (basePelvis) {
-            mapped.pelvis.position.x = basePelvis.x + midHip.x * 0.25;
+        if (mapped.pelvis) {
+          const baseP = restPos.get(mapped.pelvis.name);
+          if (baseP) {
+            targetPelvisPos.set(baseP.x + hipMidX, baseP.y + hipMidY, baseP.z);
+            hasPelvisTarget = true;
           }
         }
       }
 
-      if (lm[11] && lm[13]) aimBoneToTarget(mapped.leftArm, joints[11].position, joints[13].position);
-      if (lm[12] && lm[14]) aimBoneToTarget(mapped.rightArm, joints[12].position, joints[14].position);
-      if (lm[23] && lm[25]) aimBoneToTarget(mapped.leftLeg, joints[23].position, joints[25].position);
-      if (lm[24] && lm[26]) aimBoneToTarget(mapped.rightLeg, joints[24].position, joints[26].position);
+      if (lm[11] && lm[13]) {
+        const dx = lm[13].x - lm[11].x;
+        const dy = lm[11].y - lm[13].y;
+        applyBoneAngle(mapped.leftArm, dy * 2.2, 0, dx * 1.8);
+      }
+      if (lm[12] && lm[14]) {
+        const dx = lm[14].x - lm[12].x;
+        const dy = lm[12].y - lm[14].y;
+        applyBoneAngle(mapped.rightArm, dy * 2.2, 0, dx * 1.8);
+      }
+      if (lm[23] && lm[25]) {
+        const liftL = (lm[23].y - lm[25].y + 0.35) * 2.0;
+        applyBoneAngle(mapped.leftLeg, liftL, 0, 0);
+      }
+      if (lm[24] && lm[26]) {
+        const liftR = (lm[24].y - lm[26].y + 0.35) * 2.0;
+        applyBoneAngle(mapped.rightLeg, liftR, 0, 0);
+      }
     });
 
     renderStatus();
@@ -312,10 +286,14 @@
         await pose.send({ image: vid });
       }
 
+      if (mapped.pelvis && hasPelvisTarget) {
+        mapped.pelvis.position.lerp(targetPelvisPos, 0.25);
+      }
+
       bones.forEach((b) => {
         const target = targetQuats.get(b.name);
         if (target) {
-          b.quaternion.slerp(target, 0.25);
+          b.quaternion.slerp(target, 0.28);
         }
       });
 
