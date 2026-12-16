@@ -44,10 +44,10 @@
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x1b1f27);
 
-    // Kamera diatur agar seluruh objek & kerangka terlihat penuh di layar HP
-    const camera = new THREE.PerspectiveCamera(52, innerWidth / innerHeight, 0.1, 100);
-    camera.position.set(0, 1.35, 11.5);
-    camera.lookAt(0, 1.15, 0);
+    // Kamera lebih jauh agar seluruh robot & kerangka masuk di layar HP
+    const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 100);
+    camera.position.set(0, 1.35, 14.5);
+    camera.lookAt(0, 1.1, 0);
 
     const renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setSize(innerWidth, innerHeight);
@@ -62,9 +62,9 @@
     const grid = new THREE.GridHelper(8, 16, 0x64748b, 0x2a3241);
     scene.add(grid);
 
-    // Kerangka biru (titik sendi) + garis penghubung
+    // Kerangka biru (titik sendi + garis)
     const joints = [];
-    const jointGeo = new THREE.SphereGeometry(0.042, 12, 12);
+    const jointGeo = new THREE.SphereGeometry(0.045, 12, 12);
     const jointMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
     for (let i = 0; i < 33; i++) {
       const m = new THREE.Mesh(jointGeo, jointMat);
@@ -89,10 +89,10 @@
       return line;
     });
 
-    // Wadah utama objek 3D yang langsung mengikuti gerakan kerangka biru
     const targetObjGroup = new THREE.Group();
     scene.add(targetObjGroup);
 
+    let robotHeight = 1.9;
     let baseObjPos = new THREE.Vector3(0, 0, 0);
     let baseObjQuat = new THREE.Quaternion();
     let hasPoseTarget = false;
@@ -112,7 +112,6 @@
           if (obj.isBone) boneCount++;
         });
 
-        // Sembunyikan mesh kotak/penghalang yang menutupi tampilan
         for (const m of allMeshes) {
           const n = (m.name || "").toLowerCase();
           const b = new THREE.Box3().setFromObject(m);
@@ -138,9 +137,10 @@
         allMeshes.forEach((m) => {
           if (m.visible) visBox.expandByObject(m);
         });
-        const visSize = visBox.isEmpty() ? new THREE.Vector3(1, 1.8, 1) : visBox.getSize(new THREE.Vector3());
-        const height = visSize.y || Math.max(visSize.x, visSize.z) || 1;
-        model.scale.setScalar(2.0 / height);
+        const visSize = visBox.isEmpty() ? new THREE.Vector3(1, 1.9, 1) : visBox.getSize(new THREE.Vector3());
+        const rawHeight = visSize.y || Math.max(visSize.x, visSize.z) || 1;
+        robotHeight = 1.9;
+        model.scale.setScalar(robotHeight / rawHeight);
         model.updateMatrixWorld(true);
 
         const scaledBox = new THREE.Box3();
@@ -158,7 +158,7 @@
         desiredObjPos.copy(baseObjPos);
         desiredObjQuat.copy(baseObjQuat);
 
-        rigInfo = `Mode Langsung ke Kerangka Biru | Bone terdeteksi: ${boneCount}`;
+        rigInfo = `Kerangka Seukuran Robot (${robotHeight.toFixed(1)}m) | Bone: ${boneCount}`;
         renderStatus();
       },
       undefined,
@@ -200,13 +200,13 @@
       if (!results.poseLandmarks) return;
       const lm = results.poseLandmarks;
 
+      // Skala kerangka biru disesuaikan dengan tinggi robot agar proporsional (kaki ~0.1, kepala ~1.85)
       lm.forEach((pt, idx) => {
         if (!joints[idx]) return;
-        joints[idx].position.set(
-          (pt.x - 0.5) * 3.0,
-          -(pt.y - 0.5) * 3.0 + 1.4,
-          -pt.z * 2.0
-        );
+        const x = (pt.x - 0.5) * 2.2;
+        const y = THREE.MathUtils.clamp((1.0 - pt.y) * robotHeight, 0.05, robotHeight * 1.05);
+        const z = -pt.z * 1.4;
+        joints[idx].position.set(x, y, z);
       });
 
       boneLines.forEach((line) => {
@@ -218,17 +218,13 @@
         pos.needsUpdate = true;
       });
 
-      // Terapkan posisi & kemiringan kerangka biru langsung ke objek 3D
       if (lm[11] && lm[12] && lm[23] && lm[24]) {
-        const hipX = ((lm[23].x + lm[24].x) * 0.5 - 0.5) * 2.4;
-        const hipY = THREE.MathUtils.clamp(-((lm[23].y + lm[24].y) * 0.5 - 0.5) * 1.4, -0.5, 0.8);
-        const hipZ = THREE.MathUtils.clamp(-((lm[23].z + lm[24].z) * 0.5) * 1.6, -1.5, 1.5);
+        const hipX = ((lm[23].x + lm[24].x) * 0.5 - 0.5) * 1.4;
+        const tiltZ = THREE.MathUtils.clamp((lm[11].y - lm[12].y) * 1.4, -0.6, 0.6);
+        const leanX = THREE.MathUtils.clamp(((lm[11].y + lm[12].y) * 0.5 - (lm[23].y + lm[24].y) * 0.5 + 0.35) * 1.2, -0.5, 0.5);
+        const turnY = THREE.MathUtils.clamp(((lm[11].z || 0) - (lm[12].z || 0)) * 2.0, -0.8, 0.8);
 
-        const tiltZ = THREE.MathUtils.clamp((lm[11].y - lm[12].y) * 1.8, -0.8, 0.8);
-        const leanX = THREE.MathUtils.clamp(((lm[11].y + lm[12].y) * 0.5 - (lm[23].y + lm[24].y) * 0.5 + 0.35) * 1.6, -0.7, 0.7);
-        const turnY = THREE.MathUtils.clamp(((lm[11].z || 0) - (lm[12].z || 0)) * 2.5, -0.9, 0.9);
-
-        desiredObjPos.set(baseObjPos.x + hipX, Math.max(0, baseObjPos.y + hipY), baseObjPos.z + hipZ);
+        desiredObjPos.set(baseObjPos.x + hipX, baseObjPos.y, baseObjPos.z);
         const deltaQuat = new THREE.Quaternion().setFromEuler(new THREE.Euler(leanX, turnY, tiltZ, "XYZ"));
         desiredObjQuat.copy(baseObjQuat).multiply(deltaQuat);
         hasPoseTarget = true;
