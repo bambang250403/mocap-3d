@@ -42,24 +42,24 @@
     }
 
     const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 100);
-    camera.position.set(0, 1.1, 4.2);
-    camera.lookAt(0, 0.9, 0);
+    const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 100);
+    camera.position.set(0, 1.3, 5.5);
+    camera.lookAt(0, 1.0, 0);
 
     const renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setSize(innerWidth, innerHeight);
     document.body.appendChild(renderer.domElement);
 
-    scene.add(new THREE.AmbientLight(0xffffff, 1.5));
-    const dirLight = new THREE.DirectionalLight(0xffffff, 2.0);
+    scene.add(new THREE.AmbientLight(0xffffff, 1.6));
+    const dirLight = new THREE.DirectionalLight(0xffffff, 2.2);
     dirLight.position.set(2, 5, 3);
     scene.add(dirLight);
 
-    const grid = new THREE.GridHelper(6, 12);
+    const grid = new THREE.GridHelper(8, 16);
     scene.add(grid);
 
     const joints = [];
-    const geo = new THREE.SphereGeometry(0.05, 12, 12);
+    const geo = new THREE.SphereGeometry(0.04, 12, 12);
     const mat = new THREE.MeshBasicMaterial({ color: 0x00ffcc });
     for (let i = 0; i < 33; i++) {
       const m = new THREE.Mesh(geo, mat);
@@ -69,6 +69,7 @@
 
     const bones = [];
     const restQuats = new Map();
+    let robotRoot = null;
 
     function findBone(candidates) {
       for (const name of candidates) {
@@ -87,23 +88,30 @@
     loader.load(
       "./scifi-robot-rigged.glb",
       (gltf) => {
+        robotRoot = new THREE.Group();
         const model = gltf.scene;
-        const box = new THREE.Box3().setFromObject(model);
-        const size = box.getSize(new THREE.Vector3());
-        const maxDim = Math.max(size.x, size.y, size.z) || 1;
-        model.scale.setScalar(1.8 / maxDim);
+        robotRoot.add(model);
 
-        box.setFromObject(model);
-        const center = box.getCenter(new THREE.Vector3());
-        model.position.set(-center.x, -box.min.y, -center.z);
-        scene.add(model);
-
+        const meshBox = new THREE.Box3();
         model.traverse((obj) => {
+          if (obj.isMesh) {
+            meshBox.expandByObject(obj);
+          }
           if (obj.isBone) {
             bones.push(obj);
             restQuats.set(obj.name, obj.quaternion.clone());
           }
         });
+
+        const size = meshBox.isEmpty() ? new THREE.Vector3(1, 1, 1) : meshBox.getSize(new THREE.Vector3());
+        const maxDim = Math.max(size.x, size.y, size.z) || 1;
+        const targetScale = maxDim > 10 || maxDim < 0.2 ? 1.8 / maxDim : 1;
+        model.scale.setScalar(targetScale);
+
+        const scaledBox = new THREE.Box3().setFromObject(model);
+        const center = scaledBox.getCenter(new THREE.Vector3());
+        model.position.set(-center.x, -scaledBox.min.y, -center.z);
+        scene.add(robotRoot);
 
         mapped = {
           pelvis: findBone(["pelvis", "hips", "root"]),
@@ -132,24 +140,13 @@
       }
     );
 
-    function aimBone(bone, fromPos, toPos, localUp = new THREE.Vector3(0, -1, 0)) {
-      if (!bone || !fromPos || !toPos) return;
-      const dir = new THREE.Vector3().subVectors(toPos, fromPos);
-      if (dir.lengthSq() < 0.00001) return;
-      dir.normalize();
-
-      const worldDir = dir.clone();
-      if (bone.parent) {
-        const parentQuat = new THREE.Quaternion();
-        bone.parent.getWorldQuaternion(parentQuat);
-        worldDir.applyQuaternion(parentQuat.invert());
-      }
-
+    function rotateBoneGentle(bone, angleX, angleY, angleZ) {
+      if (!bone) return;
       const rest = restQuats.get(bone.name);
-      if (rest) bone.quaternion.copy(rest);
-
-      const deltaQuat = new THREE.Quaternion().setFromUnitVectors(localUp.clone().normalize(), worldDir);
-      bone.quaternion.premultiply(deltaQuat);
+      if (!rest) return;
+      const euler = new THREE.Euler(angleX, angleY, angleZ, "XYZ");
+      const delta = new THREE.Quaternion().setFromEuler(euler);
+      bone.quaternion.copy(rest).multiply(delta);
     }
 
     const vid = document.getElementById("vid");
@@ -184,31 +181,38 @@
       results.poseLandmarks.forEach((lm, idx) => {
         if (!joints[idx]) return;
         joints[idx].position.set(
-          (lm.x - 0.5) * 2,
-          -(lm.y - 0.5) * 2 + 1,
+          (lm.x - 0.5) * 2.2,
+          -(lm.y - 0.5) * 2.2 + 1.1,
           -lm.z * 2
         );
       });
 
       const lm = results.poseLandmarks;
       if (lm[11] && lm[12] && lm[23] && lm[24]) {
-        const midShoulder = new THREE.Vector3(
-          ((lm[11].x + lm[12].x) / 2 - 0.5) * 2,
-          -((lm[11].y + lm[12].y) / 2 - 0.5) * 2 + 1,
-          -((lm[11].z + lm[12].z) / 2) * 2
-        );
-        const midHip = new THREE.Vector3(
-          ((lm[23].x + lm[24].x) / 2 - 0.5) * 2,
-          -((lm[23].y + lm[24].y) / 2 - 0.5) * 2 + 1,
-          -((lm[23].z + lm[24].z) / 2) * 2
-        );
-        aimBone(mapped.spine, midHip, midShoulder, new THREE.Vector3(0, 1, 0));
+        const shoulderTilt = (lm[11].y - lm[12].y) * 1.2;
+        const hipCenterX = ((lm[23].x + lm[24].x) / 2 - 0.5) * 1.5;
+        rotateBoneGentle(mapped.spine, 0, 0, shoulderTilt);
+        if (mapped.pelvis) {
+          mapped.pelvis.position.x = hipCenterX * 0.25;
+        }
       }
 
-      if (lm[11] && lm[13]) aimBone(mapped.leftArm, joints[11].position, joints[13].position);
-      if (lm[12] && lm[14]) aimBone(mapped.rightArm, joints[12].position, joints[14].position);
-      if (lm[23] && lm[25]) aimBone(mapped.leftLeg, joints[23].position, joints[25].position);
-      if (lm[24] && lm[26]) aimBone(mapped.rightLeg, joints[24].position, joints[26].position);
+      if (lm[11] && lm[13]) {
+        const liftL = (lm[11].y - lm[13].y) * 2.0;
+        rotateBoneGentle(mapped.leftArm, 0, 0, liftL);
+      }
+      if (lm[12] && lm[14]) {
+        const liftR = (lm[12].y - lm[14].y) * 2.0;
+        rotateBoneGentle(mapped.rightArm, 0, 0, -liftR);
+      }
+      if (lm[23] && lm[25]) {
+        const stepL = (lm[23].y - lm[25].y + 0.2) * 1.5;
+        rotateBoneGentle(mapped.leftLeg, stepL, 0, 0);
+      }
+      if (lm[24] && lm[26]) {
+        const stepR = (lm[24].y - lm[26].y + 0.2) * 1.5;
+        rotateBoneGentle(mapped.rightLeg, stepR, 0, 0);
+      }
     });
 
     renderStatus();
