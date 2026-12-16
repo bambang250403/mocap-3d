@@ -44,8 +44,8 @@
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x1b1f27);
 
-    const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.1, 100);
-    camera.position.set(0, 1.25, 5.6);
+    const camera = new THREE.PerspectiveCamera(48, innerWidth / innerHeight, 0.1, 100);
+    camera.position.set(0, 1.2, 5.2);
     camera.lookAt(0, 0.95, 0);
 
     const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -53,17 +53,10 @@
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     document.body.appendChild(renderer.domElement);
 
-    scene.add(new THREE.AmbientLight(0xffffff, 1.7));
-    const dirLight = new THREE.DirectionalLight(0xffffff, 2.2);
+    scene.add(new THREE.AmbientLight(0xffffff, 1.8));
+    const dirLight = new THREE.DirectionalLight(0xffffff, 2.4);
     dirLight.position.set(2, 6, 4);
     scene.add(dirLight);
-
-    const floor = new THREE.Mesh(
-      new THREE.BoxGeometry(2.6, 0.06, 2.6),
-      new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.7 })
-    );
-    floor.position.set(0, -0.03, 0);
-    scene.add(floor);
 
     const grid = new THREE.GridHelper(6, 12, 0x64748b, 0x2a3241);
     scene.add(grid);
@@ -73,7 +66,7 @@
     const jointMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
     for (let i = 0; i < 33; i++) {
       const m = new THREE.Mesh(jointGeo, jointMat);
-      m.position.set(0, 1.1, 0);
+      m.position.set(0, 1.0, 0);
       scene.add(m);
       joints.push(m);
     }
@@ -83,12 +76,12 @@
       [11, 13], [13, 15], [12, 14], [14, 16],
       [23, 25], [25, 27], [24, 26], [26, 28]
     ];
-    const lineGeo = new THREE.BufferGeometry().setFromPoints([
-      new THREE.Vector3(), new THREE.Vector3()
-    ]);
     const lineMat = new THREE.LineBasicMaterial({ color: 0xfbbf24 });
     const boneLines = pairs.map(([a, b]) => {
-      const line = new THREE.Line(lineGeo.clone(), lineMat);
+      const geo = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(), new THREE.Vector3()
+      ]);
+      const line = new THREE.Line(geo, lineMat);
       line.userData = { a, b };
       scene.add(line);
       return line;
@@ -96,7 +89,10 @@
 
     const bones = [];
     const restQuats = new Map();
+    const restPos = new Map();
+    const boneRestDirs = new Map();
     let mapped = {};
+    let robotModel = null;
 
     function findBone(candidates) {
       for (const name of candidates) {
@@ -115,29 +111,67 @@
       "./scifi-robot-rigged.glb",
       (gltf) => {
         const model = gltf.scene;
+        robotModel = model;
+
+        // Sembunyikan mesh kotak/penghalang yang menutupi karakter
         model.traverse((obj) => {
           if (obj.isMesh) {
             const n = (obj.name || "").toLowerCase();
-            if (n.includes("cube") || n.includes("box") || n.includes("blocker") || n.includes("bounds")) {
+            const b = new THREE.Box3().setFromObject(obj);
+            const s = b.getSize(new THREE.Vector3());
+            const isHugeBox = s.x > 4 || s.y > 4 || s.z > 4;
+            if (
+              n.includes("cube") ||
+              n.includes("box") ||
+              n.includes("blocker") ||
+              n.includes("bounds") ||
+              n.includes("quad") ||
+              isHugeBox
+            ) {
               obj.visible = false;
             }
           }
           if (obj.isBone) {
             bones.push(obj);
             restQuats.set(obj.name, obj.quaternion.clone());
+            restPos.set(obj.name, obj.position.clone());
           }
         });
 
-        const rawBox = new THREE.Box3().setFromObject(model);
-        const rawSize = rawBox.getSize(new THREE.Vector3());
-        const height = rawSize.y || Math.max(rawSize.x, rawSize.z) || 1;
-        model.scale.setScalar(1.85 / height);
+        // Skala karakter agar tinggi sekitar 1.8 unit di atas lantai y = 0
+        const visBox = new THREE.Box3();
+        model.traverse((obj) => {
+          if (obj.isMesh && obj.visible) visBox.expandByObject(obj);
+        });
+        const visSize = visBox.isEmpty() ? new THREE.Vector3(1, 1.8, 1) : visBox.getSize(new THREE.Vector3());
+        const height = visSize.y || Math.max(visSize.x, visSize.z) || 1;
+        model.scale.setScalar(1.8 / height);
         model.updateMatrixWorld(true);
 
-        const box = new THREE.Box3().setFromObject(model);
-        const center = box.getCenter(new THREE.Vector3());
-        model.position.set(-center.x, -box.min.y, -center.z);
+        const scaledBox = new THREE.Box3();
+        model.traverse((obj) => {
+          if (obj.isMesh && obj.visible) scaledBox.expandByObject(obj);
+        });
+        if (!scaledBox.isEmpty()) {
+          const center = scaledBox.getCenter(new THREE.Vector3());
+          model.position.set(-center.x, -scaledBox.min.y, -center.z);
+        }
         scene.add(model);
+        model.updateMatrixWorld(true);
+
+        // Simpan arah awal tiap bone ke child pertamanya
+        bones.forEach((b) => {
+          if (b.children.length > 0) {
+            const pWorld = new THREE.Vector3();
+            const cWorld = new THREE.Vector3();
+            b.getWorldPosition(pWorld);
+            b.children[0].getWorldPosition(cWorld);
+            const dir = cWorld.sub(pWorld);
+            if (dir.lengthSq() > 0.00001) {
+              boneRestDirs.set(b.name, dir.normalize());
+            }
+          }
+        });
 
         mapped = {
           pelvis: findBone(["pelvis", "hips", "root"]),
@@ -166,13 +200,28 @@
       }
     );
 
-    const targetRotations = new Map();
-    function setBoneTarget(bone, eulerX, eulerY, eulerZ) {
-      if (!bone) return;
+    const targetQuats = new Map();
+
+    function aimBoneToTarget(bone, fromPos, toPos) {
+      if (!bone || !fromPos || !toPos) return;
+      const desiredWorldDir = new THREE.Vector3().subVectors(toPos, fromPos);
+      if (desiredWorldDir.lengthSq() < 0.00001) return;
+      desiredWorldDir.normalize();
+
       const rest = restQuats.get(bone.name);
       if (!rest) return;
-      const delta = new THREE.Quaternion().setFromEuler(new THREE.Euler(eulerX, eulerY, eulerZ, "XYZ"));
-      targetRotations.set(bone.name, rest.clone().multiply(delta));
+
+      const restDir = boneRestDirs.get(bone.name) || new THREE.Vector3(0, -1, 0);
+      const worldDelta = new THREE.Quaternion().setFromUnitVectors(restDir, desiredWorldDir);
+
+      const parentWorldQuat = new THREE.Quaternion();
+      if (bone.parent) {
+        bone.parent.getWorldQuaternion(parentWorldQuat);
+      }
+      const invParentWorld = parentWorldQuat.clone().invert();
+      const localDelta = invParentWorld.clone().multiply(worldDelta).multiply(parentWorldQuat);
+
+      targetQuats.set(bone.name, localDelta.multiply(rest));
     }
 
     const vid = document.getElementById("vid");
@@ -225,27 +274,23 @@
       });
 
       if (lm[11] && lm[12] && lm[23] && lm[24]) {
-        const shoulderTilt = THREE.MathUtils.clamp((lm[11].y - lm[12].y) * 1.4, -0.6, 0.6);
-        const torsoLean = THREE.MathUtils.clamp(((lm[11].y + lm[12].y) / 2 - (lm[23].y + lm[24].y) / 2 + 0.35) * 1.2, -0.5, 0.5);
-        setBoneTarget(mapped.spine, torsoLean, 0, shoulderTilt);
+        const midShoulder = new THREE.Vector3().addVectors(joints[11].position, joints[12].position).multiplyScalar(0.5);
+        const midHip = new THREE.Vector3().addVectors(joints[23].position, joints[24].position).multiplyScalar(0.5);
+
+        aimBoneToTarget(mapped.spine, midHip, midShoulder);
+
+        if (mapped.pelvis && robotModel) {
+          const basePelvis = restPos.get(mapped.pelvis.name);
+          if (basePelvis) {
+            mapped.pelvis.position.x = basePelvis.x + (midHip.x) * 0.25;
+          }
+        }
       }
 
-      if (lm[11] && lm[13]) {
-        const armAngleL = THREE.MathUtils.clamp((lm[11].y - lm[13].y) * 2.2, -1.3, 1.3);
-        setBoneTarget(mapped.leftArm, 0, 0, armAngleL);
-      }
-      if (lm[12] && lm[14]) {
-        const armAngleR = THREE.MathUtils.clamp((lm[12].y - lm[14].y) * 2.2, -1.3, 1.3);
-        setBoneTarget(mapped.rightArm, 0, 0, -armAngleR);
-      }
-      if (lm[23] && lm[25]) {
-        const legAngleL = THREE.MathUtils.clamp((lm[23].y - lm[25].y + 0.35) * 1.5, -0.9, 0.9);
-        setBoneTarget(mapped.leftLeg, legAngleL, 0, 0);
-      }
-      if (lm[24] && lm[26]) {
-        const legAngleR = THREE.MathUtils.clamp((lm[24].y - lm[26].y + 0.35) * 1.5, -0.9, 0.9);
-        setBoneTarget(mapped.rightLeg, legAngleR, 0, 0);
-      }
+      if (lm[11] && lm[13]) aimBoneToTarget(mapped.leftArm, joints[11].position, joints[13].position);
+      if (lm[12] && lm[14]) aimBoneToTarget(mapped.rightArm, joints[12].position, joints[14].position);
+      if (lm[23] && lm[25]) aimBoneToTarget(mapped.leftLeg, joints[23].position, joints[25].position);
+      if (lm[24] && lm[26]) aimBoneToTarget(mapped.rightLeg, joints[24].position, joints[26].position);
     });
 
     renderStatus();
@@ -256,7 +301,7 @@
       }
 
       bones.forEach((b) => {
-        const target = targetRotations.get(b.name);
+        const target = targetQuats.get(b.name);
         if (target) {
           b.quaternion.slerp(target, 0.25);
         }
