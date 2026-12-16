@@ -3,10 +3,11 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>3D Mocap Size Match</title>
+  <title>3D Mocap - Tes Kaki</title>
   <style>
     body { margin: 0; background: #16181d; color: #fff; font-family: sans-serif; overflow: hidden; }
     #bar { position: fixed; top: 10px; left: 10px; z-index: 10; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    button { padding: 6px 10px; border-radius: 6px; border: 0; background: #2563eb; color: #fff; font-size: 12px; }
     #status { position: fixed; bottom: 10px; left: 10px; right: 10px; z-index: 10; font-size: 12px; color: #e2e8f0; background: rgba(15, 23, 42, 0.88); padding: 8px 10px; border-radius: 6px; line-height: 1.45; }
     video { display: none; }
     canvas { display: block; width: 100vw; height: 100vh; }
@@ -25,6 +26,7 @@
   <div id="bar">
     <input type="file" id="vidInput" accept="video/*" />
     <button id="playBtn">Putar</button>
+    <button id="flipBtn">Balik Arah (+ / -)</button>
   </div>
   <div id="status">Memuat scene & model 3D...</div>
   <video id="vid" playsinline muted></video>
@@ -34,14 +36,15 @@
     import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 
     const statusEl = document.getElementById("status");
-    let robotSizeInfo = "Robot: memuat...";
-    let skeletonSizeInfo = "Kerangka biru: belum ada data pose";
+    let dirSign = 1;
+    let legDebug = "Kaki: menunggu pose...";
+    let robotInfo = "Robot: memuat...";
     let videoInfo = "Video: belum dipilih";
 
     function renderStatus() {
       statusEl.innerHTML = `
-        <div>${robotSizeInfo}</div>
-        <div>${skeletonSizeInfo}</div>
+        <div>${robotInfo}</div>
+        <div>${legDebug} | Arah: ${dirSign === 1 ? "+1 (Normal)" : "-1 (Terbalik)"}</div>
         <div>${videoInfo}</div>
       `;
     }
@@ -50,8 +53,8 @@
     scene.background = new THREE.Color(0x1b1f27);
 
     const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 100);
-    camera.position.set(0, 1.3, 14.5);
-    camera.lookAt(0, 1.0, 0);
+    camera.position.set(0, 1.2, 6.2);
+    camera.lookAt(0, 0.95, 0);
 
     const renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setSize(innerWidth, innerHeight);
@@ -63,11 +66,11 @@
     dirLight.position.set(2, 6, 4);
     scene.add(dirLight);
 
-    const grid = new THREE.GridHelper(8, 16, 0x64748b, 0x2a3241);
+    const grid = new THREE.GridHelper(6, 12, 0x64748b, 0x2a3241);
     scene.add(grid);
 
     const joints = [];
-    const jointGeo = new THREE.SphereGeometry(0.045, 12, 12);
+    const jointGeo = new THREE.SphereGeometry(0.032, 10, 10);
     const jointMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
     for (let i = 0; i < 33; i++) {
       const m = new THREE.Mesh(jointGeo, jointMat);
@@ -76,23 +79,23 @@
       joints.push(m);
     }
 
-    const pairs = [
-      [11, 12], [11, 23], [12, 24], [23, 24],
-      [11, 13], [13, 15], [12, 14], [14, 16],
-      [23, 25], [25, 27], [24, 26], [26, 28]
-    ];
-    const lineMat = new THREE.LineBasicMaterial({ color: 0x38bdf8 });
-    const boneLines = pairs.map(([a, b]) => {
-      const geo = new THREE.BufferGeometry().setFromPoints([
-        new THREE.Vector3(), new THREE.Vector3()
-      ]);
-      const line = new THREE.Line(geo, lineMat);
-      line.userData = { a, b };
-      scene.add(line);
-      return line;
-    });
+    const bones = [];
+    const restQuats = new Map();
+    const targetQuats = new Map();
+    let legBones = {};
+    let robotHeight = 1.85;
 
-    let robotHeight = 1.9;
+    function findBone(candidates) {
+      for (const name of candidates) {
+        const exact = bones.find((b) => b.name.toLowerCase() === name.toLowerCase());
+        if (exact) return exact;
+      }
+      for (const name of candidates) {
+        const partial = bones.find((b) => b.name.toLowerCase().includes(name.toLowerCase()));
+        if (partial) return partial;
+      }
+      return null;
+    }
 
     const loader = new GLTFLoader();
     loader.load(
@@ -100,11 +103,13 @@
       (gltf) => {
         const model = gltf.scene;
         const allMeshes = [];
-        let boneCount = 0;
 
         model.traverse((obj) => {
           if (obj.isMesh) allMeshes.push(obj);
-          if (obj.isBone) boneCount++;
+          if (obj.isBone) {
+            bones.push(obj);
+            restQuats.set(obj.name, obj.quaternion.clone());
+          }
         });
 
         for (const m of allMeshes) {
@@ -112,61 +117,62 @@
           const b = new THREE.Box3().setFromObject(m);
           const s = b.getSize(new THREE.Vector3());
           const vol = s.x * s.y * s.z;
-          const isBlocker =
-            !m.isSkinnedMesh &&
-            (n.includes("cube") ||
-              n.includes("box") ||
-              n.includes("blocker") ||
-              n.includes("bounds") ||
-              n.includes("quad") ||
-              n.includes("plane") ||
-              vol > 6 ||
-              (s.x > 1.2 && s.y > 1.2));
-
-          if (isBlocker) m.visible = false;
+          if (!m.isSkinnedMesh && (n.includes("cube") || n.includes("box") || n.includes("blocker") || n.includes("bounds") || n.includes("quad") || n.includes("plane") || vol > 6)) {
+            m.visible = false;
+          }
         }
 
         const visBox = new THREE.Box3();
-        allMeshes.forEach((m) => {
-          if (m.visible) visBox.expandByObject(m);
-        });
-        const visSize = visBox.isEmpty() ? new THREE.Vector3(1, 1.9, 1) : visBox.getSize(new THREE.Vector3());
-        const rawHeight = visSize.y || Math.max(visSize.x, visSize.z) || 1;
-        robotHeight = 1.9;
-        model.scale.setScalar(robotHeight / rawHeight);
+        allMeshes.forEach((m) => { if (m.visible) visBox.expandByObject(m); });
+        const visSize = visBox.isEmpty() ? new THREE.Vector3(1, 1.85, 1) : visBox.getSize(new THREE.Vector3());
+        const rawH = visSize.y || Math.max(visSize.x, visSize.z) || 1;
+        robotHeight = 1.85;
+        model.scale.setScalar(robotHeight / rawH);
         model.updateMatrixWorld(true);
 
         const scaledBox = new THREE.Box3();
-        allMeshes.forEach((m) => {
-          if (m.visible) scaledBox.expandByObject(m);
-        });
+        allMeshes.forEach((m) => { if (m.visible) scaledBox.expandByObject(m); });
         if (!scaledBox.isEmpty()) {
-          const center = scaledBox.getCenter(new THREE.Vector3());
-          model.position.set(-center.x, -scaledBox.min.y, -center.z);
-          model.updateMatrixWorld(true);
+          const c = scaledBox.getCenter(new THREE.Vector3());
+          model.position.set(-c.x, -scaledBox.min.y, -c.z);
         }
 
-        const finalBox = new THREE.Box3();
-        allMeshes.forEach((m) => {
-          if (m.visible) finalBox.expandByObject(m);
-        });
-        const fSize = finalBox.getSize(new THREE.Vector3());
-        robotSizeInfo = `Robot: tinggi ${fSize.y.toFixed(2)}m | lebar ${fSize.x.toFixed(2)}m | dasar y=${finalBox.min.y.toFixed(2)} | bone=${boneCount}`;
-
         scene.add(model);
+
+        legBones = {
+          thighL: findBone(["thigh_l", "leg_l", "left_leg", "upleg_l"]),
+          calfL: findBone(["calf_l", "shin_l", "knee_l", "lowerleg_l"]),
+          thighR: findBone(["thigh_r", "leg_r", "right_leg", "upleg_r"]),
+          calfR: findBone(["calf_r", "shin_r", "knee_r", "lowerleg_r"])
+        };
+
+        const foundNames = Object.entries(legBones)
+          .filter(([, b]) => Boolean(b))
+          .map(([k, b]) => `${k}:${b.name}`)
+          .join(", ");
+
+        robotInfo = `Robot siap (${bones.length} bone) | Kaki: ${foundNames || "tidak ketemu"}`;
         renderStatus();
       },
       undefined,
-      (err) => {
-        console.error(err);
-        robotSizeInfo = "Robot: gagal memuat ./scifi-robot-rigged.glb";
+      () => {
+        robotInfo = "Gagal memuat ./scifi-robot-rigged.glb";
         renderStatus();
       }
     );
 
+    function setLegAngle(bone, angleX) {
+      if (!bone) return;
+      const rest = restQuats.get(bone.name);
+      if (!rest) return;
+      const delta = new THREE.Quaternion().setFromEuler(new THREE.Euler(angleX * dirSign, 0, 0, "XYZ"));
+      targetQuats.set(bone.name, rest.clone().multiply(delta));
+    }
+
     const vid = document.getElementById("vid");
     const vidInput = document.getElementById("vidInput");
     const playBtn = document.getElementById("playBtn");
+    const flipBtn = document.getElementById("flipBtn");
 
     vidInput.onchange = (e) => {
       const file = e.target.files[0];
@@ -179,6 +185,11 @@
     playBtn.onclick = () => {
       if (!vid.src) return;
       vid.paused ? vid.play() : vid.pause();
+    };
+
+    flipBtn.onclick = () => {
+      dirSign *= -1;
+      renderStatus();
     };
 
     const pose = new Pose({
@@ -195,52 +206,37 @@
       if (!results.poseLandmarks) return;
       const lm = results.poseLandmarks;
 
-      // Cari rentang koordinat normalisasi (0..1) dari landmark yang muncul di frame
-      let rawMinX = 1, rawMaxX = 0, rawMinY = 1, rawMaxY = 0;
-      lm.forEach((pt) => {
-        if (pt.x < rawMinX) rawMinX = pt.x;
-        if (pt.x > rawMaxX) rawMaxX = pt.x;
-        if (pt.y < rawMinY) rawMinY = pt.y;
-        if (pt.y > rawMaxY) rawMaxY = pt.y;
-      });
-
-      const spanX = Math.max(rawMaxX - rawMinX, 0.15);
-      const spanY = Math.max(rawMaxY - rawMinY, 0.2);
-      const centerX = (rawMinX + rawMaxX) * 0.5;
-
-      let minX = Infinity, maxX = -Infinity;
-      let minY = Infinity, maxY = -Infinity;
-
       lm.forEach((pt, idx) => {
         if (!joints[idx]) return;
-        // Normalisasi relatif tinggi/lebar orang di video agar seukuran tubuh robot (1.90m)
-        const normX = (pt.x - centerX) / spanX;
-        const normY = (rawMaxY - pt.y) / spanY; // 0 = titik terendah pose, 1 = titik tertinggi pose
-
-        const x = normX * (robotHeight * 0.72);
-        const y = THREE.MathUtils.clamp(0.08 + normY * (robotHeight * 0.9), 0.05, robotHeight * 1.05);
-        const z = -pt.z * (robotHeight * 0.5);
-        joints[idx].position.set(x, y, z);
-
-        if (x < minX) minX = x;
-        if (x > maxX) maxX = x;
-        if (y < minY) minY = y;
-        if (y > maxY) maxY = y;
+        joints[idx].position.set(
+          (pt.x - 0.5) * 1.4,
+          THREE.MathUtils.clamp((1.0 - pt.y) * robotHeight, 0.05, robotHeight),
+          -pt.z * 0.8
+        );
       });
 
-      const skelH = (maxY - minY).toFixed(2);
-      const skelW = (maxX - minX).toFixed(2);
-      skeletonSizeInfo = `Kerangka biru: tinggi ${skelH}m (y ${minY.toFixed(2)}..${maxY.toFixed(2)}) | lebar ${skelW}m (x ${minX.toFixed(2)}..${maxX.toFixed(2)})`;
+      // Hitung angkat/tekuk kaki kiri (23=pinggul, 25=lutut, 27=pergelangan kaki) & kanan (24, 26, 28)
+      let angThighL = 0, angCalfL = 0, angThighR = 0, angCalfR = 0;
+
+      if (lm[23] && lm[25]) {
+        angThighL = THREE.MathUtils.clamp((lm[23].y - lm[25].y + 0.25) * 2.2, -1.1, 1.1);
+        setLegAngle(legBones.thighL, angThighL);
+      }
+      if (lm[25] && lm[27]) {
+        angCalfL = THREE.MathUtils.clamp((lm[25].y - lm[27].y - 0.25) * 2.0, -1.1, 1.1);
+        setLegAngle(legBones.calfL, angCalfL);
+      }
+      if (lm[24] && lm[26]) {
+        angThighR = THREE.MathUtils.clamp((lm[24].y - lm[26].y + 0.25) * 2.2, -1.1, 1.1);
+        setLegAngle(legBones.thighR, angThighR);
+      }
+      if (lm[26] && lm[28]) {
+        angCalfR = THREE.MathUtils.clamp((lm[26].y - lm[28].y - 0.25) * 2.0, -1.1, 1.1);
+        setLegAngle(legBones.calfR, angCalfR);
+      }
+
+      legDebug = `Kaki L(paha:${angThighL.toFixed(2)}, betis:${angCalfL.toFixed(2)}) | R(paha:${angThighR.toFixed(2)}, betis:${angCalfR.toFixed(2)})`;
       renderStatus();
-
-      boneLines.forEach((line) => {
-        const { a, b } = line.userData;
-        if (!joints[a] || !joints[b]) return;
-        const pos = line.geometry.attributes.position;
-        pos.setXYZ(0, joints[a].position.x, joints[a].position.y, joints[a].position.z);
-        pos.setXYZ(1, joints[b].position.x, joints[b].position.y, joints[b].position.z);
-        pos.needsUpdate = true;
-      });
     });
 
     renderStatus();
@@ -249,6 +245,10 @@
       if (!vid.paused && !vid.ended && vid.readyState >= 2) {
         await pose.send({ image: vid });
       }
+      bones.forEach((b) => {
+        const t = targetQuats.get(b.name);
+        if (t) b.quaternion.slerp(t, 0.3);
+      });
       renderer.render(scene, camera);
       requestAnimationFrame(loop);
     }
