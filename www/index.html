@@ -44,10 +44,10 @@
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x1b1f27);
 
-    // Kamera lebih jauh agar seluruh robot (kepala sampai kaki) terlihat
-    const camera = new THREE.PerspectiveCamera(48, innerWidth / innerHeight, 0.1, 100);
-    camera.position.set(0, 1.35, 7.6);
-    camera.lookAt(0, 1.05, 0);
+    // Kamera lebih jauh agar kepala sampai kaki robot terlihat utuh
+    const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 100);
+    camera.position.set(0, 1.55, 9.4);
+    camera.lookAt(0, 1.35, 0);
 
     const renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setSize(innerWidth, innerHeight);
@@ -59,15 +59,15 @@
     dirLight.position.set(2, 6, 4);
     scene.add(dirLight);
 
-    const grid = new THREE.GridHelper(6, 12, 0x64748b, 0x2a3241);
+    const grid = new THREE.GridHelper(8, 16, 0x64748b, 0x2a3241);
     scene.add(grid);
 
     const joints = [];
-    const jointGeo = new THREE.SphereGeometry(0.032, 10, 10);
+    const jointGeo = new THREE.SphereGeometry(0.036, 10, 10);
     const jointMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
     for (let i = 0; i < 33; i++) {
       const m = new THREE.Mesh(jointGeo, jointMat);
-      m.position.set(0, 1.0, 0);
+      m.position.set(0, 1.2, 0);
       scene.add(m);
       joints.push(m);
     }
@@ -140,7 +140,7 @@
         });
         const visSize = visBox.isEmpty() ? new THREE.Vector3(1, 1.8, 1) : visBox.getSize(new THREE.Vector3());
         const height = visSize.y || Math.max(visSize.x, visSize.z) || 1;
-        model.scale.setScalar(1.85 / height);
+        model.scale.setScalar(2.1 / height);
         model.updateMatrixWorld(true);
 
         const scaledBox = new THREE.Box3();
@@ -159,8 +159,12 @@
           head: findBone(["head", "neck_01"]),
           leftArm: findBone(["upperarm_l", "arm_l", "left_arm", "shoulder_l"]),
           rightArm: findBone(["upperarm_r", "arm_r", "right_arm", "shoulder_r"]),
+          leftForearm: findBone(["lowerarm_l", "forearm_l", "elbow_l"]),
+          rightForearm: findBone(["lowerarm_r", "forearm_r", "elbow_r"]),
           leftLeg: findBone(["thigh_l", "leg_l", "left_leg", "upleg_l"]),
-          rightLeg: findBone(["thigh_r", "leg_r", "right_leg", "upleg_r"])
+          rightLeg: findBone(["thigh_r", "leg_r", "right_leg", "upleg_r"]),
+          leftShin: findBone(["calf_l", "shin_l", "knee_l"]),
+          rightShin: findBone(["calf_r", "shin_r", "knee_r"])
         };
 
         const activeMap = Object.entries(mapped)
@@ -226,9 +230,9 @@
       lm.forEach((pt, idx) => {
         if (!joints[idx]) return;
         joints[idx].position.set(
-          (pt.x - 0.5) * 2.2,
-          -(pt.y - 0.5) * 2.2 + 1.1,
-          -pt.z * 1.5
+          (pt.x - 0.5) * 2.6,
+          -(pt.y - 0.5) * 2.6 + 1.35,
+          -pt.z * 1.8
         );
       });
 
@@ -242,13 +246,13 @@
       });
 
       if (lm[11] && lm[12] && lm[23] && lm[24]) {
-        const hipMidX = ((lm[23].x + lm[24].x) * 0.5 - 0.5) * 0.8;
-        const hipMidY = -((lm[23].y + lm[24].y) * 0.5 - 0.5) * 0.4;
-        const shoulderTilt = THREE.MathUtils.clamp((lm[11].y - lm[12].y) * 1.6, -0.7, 0.7);
-        const torsoLean = THREE.MathUtils.clamp(((lm[11].y + lm[12].y) * 0.5 - (lm[23].y + lm[24].y) * 0.5 + 0.35) * 1.5, -0.7, 0.7);
+        const hipMidX = ((lm[23].x + lm[24].x) * 0.5 - 0.5) * 1.1;
+        const hipMidY = -((lm[23].y + lm[24].y) * 0.5 - 0.5) * 0.6;
+        const shoulderTilt = THREE.MathUtils.clamp((lm[11].y - lm[12].y) * 2.4, -1.0, 1.0);
+        const torsoLean = THREE.MathUtils.clamp(((lm[11].y + lm[12].y) * 0.5 - (lm[23].y + lm[24].y) * 0.5 + 0.35) * 2.2, -1.0, 1.0);
 
         applyBoneAngle(mapped.spine, torsoLean, 0, shoulderTilt);
-        applyBoneAngle(mapped.head, -torsoLean * 0.5, 0, -shoulderTilt * 0.5);
+        applyBoneAngle(mapped.head, -torsoLean * 0.6, 0, -shoulderTilt * 0.6);
 
         if (mapped.pelvis) {
           const baseP = restPos.get(mapped.pelvis.name);
@@ -262,20 +266,36 @@
       if (lm[11] && lm[13]) {
         const dx = lm[13].x - lm[11].x;
         const dy = lm[11].y - lm[13].y;
-        applyBoneAngle(mapped.leftArm, dy * 2.2, 0, dx * 1.8);
+        applyBoneAngle(mapped.leftArm, dy * 3.2, dx * 1.5, dx * 2.8);
       }
       if (lm[12] && lm[14]) {
         const dx = lm[14].x - lm[12].x;
         const dy = lm[12].y - lm[14].y;
-        applyBoneAngle(mapped.rightArm, dy * 2.2, 0, dx * 1.8);
+        applyBoneAngle(mapped.rightArm, dy * 3.2, dx * 1.5, dx * 2.8);
+      }
+      if (lm[13] && lm[15]) {
+        const bendL = THREE.MathUtils.clamp((lm[13].y - lm[15].y) * 2.5, -1.2, 1.2);
+        applyBoneAngle(mapped.leftForearm, bendL, 0, 0);
+      }
+      if (lm[14] && lm[16]) {
+        const bendR = THREE.MathUtils.clamp((lm[14].y - lm[16].y) * 2.5, -1.2, 1.2);
+        applyBoneAngle(mapped.rightForearm, bendR, 0, 0);
       }
       if (lm[23] && lm[25]) {
-        const liftL = (lm[23].y - lm[25].y + 0.35) * 2.0;
+        const liftL = THREE.MathUtils.clamp((lm[23].y - lm[25].y + 0.35) * 2.8, -1.3, 1.3);
         applyBoneAngle(mapped.leftLeg, liftL, 0, 0);
       }
       if (lm[24] && lm[26]) {
-        const liftR = (lm[24].y - lm[26].y + 0.35) * 2.0;
+        const liftR = THREE.MathUtils.clamp((lm[24].y - lm[26].y + 0.35) * 2.8, -1.3, 1.3);
         applyBoneAngle(mapped.rightLeg, liftR, 0, 0);
+      }
+      if (lm[25] && lm[27]) {
+        const kneeL = THREE.MathUtils.clamp((lm[25].y - lm[27].y - 0.35) * 2.5, -1.2, 1.2);
+        applyBoneAngle(mapped.leftShin, kneeL, 0, 0);
+      }
+      if (lm[26] && lm[28]) {
+        const kneeR = THREE.MathUtils.clamp((lm[26].y - lm[28].y - 0.35) * 2.5, -1.2, 1.2);
+        applyBoneAngle(mapped.rightShin, kneeR, 0, 0);
       }
     });
 
@@ -293,7 +313,7 @@
       bones.forEach((b) => {
         const target = targetQuats.get(b.name);
         if (target) {
-          b.quaternion.slerp(target, 0.28);
+          b.quaternion.slerp(target, 0.3);
         }
       });
 
