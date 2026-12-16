@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>3D Mocap Video</title>
+  <style>
+    body { margin: 0; background: #111; color: #fff; font-family: sans-serif; }
+    #bar { position: fixed; top: 10px; left: 10px; z-index: 10; display: flex; gap: 8px; }
+    video { display: none; }
+    canvas { display: block; width: 100vw; height: 100vh; }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/pose/pose.js"></script>
+</head>
+<body>
+  <div id="bar">
+    <input type="file" id="vidInput" accept="video/*" />
+    <button id="playBtn">Putar</button>
+  </div>
+  <video id="vid" playsinline muted></video>
+  <script>
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 100);
+    camera.position.set(0, 1.4, 3);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(innerWidth, innerHeight);
+    document.body.appendChild(renderer.domElement);
+
+    scene.add(new THREE.AmbientLight(0xffffff, 1.2));
+    const grid = new THREE.GridHelper(6, 12);
+    scene.add(grid);
+
+    const joints = [];
+    const geo = new THREE.SphereGeometry(0.06, 12, 12);
+    const mat = new THREE.MeshBasicMaterial({ color: 0x00ffcc });
+    for (let i = 0; i < 33; i++) {
+      const m = new THREE.Mesh(geo, mat);
+      scene.add(m);
+      joints.push(m);
+    }
+
+    const vid = document.getElementById("vid");
+    const vidInput = document.getElementById("vidInput");
+    const playBtn = document.getElementById("playBtn");
+
+    vidInput.onchange = (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      vid.src = URL.createObjectURL(file);
+    };
+
+    playBtn.onclick = () => {
+      if (!vid.src) return;
+      vid.paused ? vid.play() : vid.pause();
+    };
+
+    const pose = new Pose({
+      locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/pose/${file}`
+    });
+    pose.setOptions({ modelComplexity: 1, minDetectionConfidence: 0.5, minTrackingConfidence: 0.5 });
+    pose.onResults((res) => {
+      if (!res.poseWorldLandmarks) return;
+      res.poseWorldLandmarks.forEach((lm, idx) => {
+        joints[idx].position.set(lm.x * 1.5, -lm.y * 1.5 + 1.2, -lm.z * 1.5);
+      });
+    });
+
+    async function loop() {
+      if (!vid.paused && !vid.ended && vid.readyState >= 2) {
+        await pose.send({ image: vid });
+      }
+      renderer.render(scene, camera);
+      requestAnimationFrame(loop);
+    }
+    loop();
+  </script>
+</body>
+</html>
+            
