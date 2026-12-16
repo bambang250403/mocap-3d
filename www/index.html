@@ -7,7 +7,7 @@
   <style>
     body { margin: 0; background: #111; color: #fff; font-family: sans-serif; overflow: hidden; }
     #bar { position: fixed; top: 10px; left: 10px; z-index: 10; display: flex; gap: 8px; }
-    #status { position: fixed; bottom: 10px; left: 10px; right: 10px; z-index: 10; font-size: 12px; color: #ffd166; background: rgba(0,0,0,0.6); padding: 6px 8px; border-radius: 6px; }
+    #status { position: fixed; bottom: 10px; left: 10px; right: 10px; z-index: 10; font-size: 12px; color: #ffd166; background: rgba(0,0,0,0.75); padding: 8px 10px; border-radius: 6px; line-height: 1.4; }
     video { display: none; }
     canvas { display: block; width: 100vw; height: 100vh; }
   </style>
@@ -34,7 +34,12 @@
     import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 
     const statusEl = document.getElementById("status");
-    const setStatus = (msg) => { statusEl.textContent = msg; };
+    let rigInfo = "Rig: belum dicek";
+    let videoInfo = "Video: belum dipilih";
+
+    function renderStatus() {
+      statusEl.innerHTML = `<div>${rigInfo}</div><div>${videoInfo}</div>`;
+    }
 
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 100);
@@ -61,6 +66,18 @@
       joints.push(m);
     }
 
+    const bones = [];
+    const restQuats = new Map();
+
+    function findBone(keywords) {
+      const lowerKeys = keywords.map((k) => k.toLowerCase());
+      return bones.find((b) => {
+        const n = b.name.toLowerCase();
+        return lowerKeys.every((k) => n.includes(k));
+      });
+    }
+
+    let mapped = {};
     const loader = new GLTFLoader();
     loader.load(
       "./scifi-robot-rigged.glb",
@@ -69,22 +86,65 @@
         const box = new THREE.Box3().setFromObject(model);
         const size = box.getSize(new THREE.Vector3());
         const maxDim = Math.max(size.x, size.y, size.z) || 1;
-        const scale = 1.6 / maxDim;
-        model.scale.setScalar(scale);
+        model.scale.setScalar(1.6 / maxDim);
 
         box.setFromObject(model);
         const center = box.getCenter(new THREE.Vector3());
         model.position.set(-center.x, -box.min.y, -center.z);
         scene.add(model);
 
-        setStatus("Model robot siap. Pilih video lalu tekan Putar.");
+        model.traverse((obj) => {
+          if (obj.isBone) {
+            bones.push(obj);
+            restQuats.set(obj.name, obj.quaternion.clone());
+          }
+        });
+
+        mapped = {
+          hips: findBone(["hip"]) || findBone(["pelvis"]) || findBone(["root"]),
+          spine: findBone(["spine"]) || findBone(["chest"]),
+          leftArm: findBone(["left", "arm"]) || findBone(["l", "upperarm"]) || findBone(["left", "shoulder"]),
+          rightArm: findBone(["right", "arm"]) || findBone(["r", "upperarm"]) || findBone(["right", "shoulder"]),
+          leftLeg: findBone(["left", "leg"]) || findBone(["l", "thigh"]) || findBone(["left", "upleg"]),
+          rightLeg: findBone(["right", "leg"]) || findBone(["r", "thigh"]) || findBone(["right", "upleg"])
+        };
+
+        const sampleNames = bones.slice(0, 8).map((b) => b.name).join(", ");
+        if (bones.length > 0) {
+          rigInfo = `Rig TERBACA: ${bones.length} bone (${sampleNames || "-"})`;
+        } else {
+          rigInfo = "Rig TIDAK TERBACA (0 bone ditemukan di model GLB)";
+        }
+        renderStatus();
       },
       undefined,
       (err) => {
         console.error(err);
-        setStatus("Gagal memuat ./scifi-robot-rigged.glb. Pastikan file ada di folder www.");
+        rigInfo = "Gagal memuat ./scifi-robot-rigged.glb";
+        renderStatus();
       }
     );
+
+    function aimBone(bone, fromPos, toPos, localUp = new THREE.Vector3(0, -1, 0)) {
+      if (!bone || !fromPos || !toPos) return;
+      const dir = new THREE.Vector3().subVectors(toPos, fromPos);
+      if (dir.lengthSq() < 0.00001) return;
+      dir.normalize();
+
+      const parent = bone.parent;
+      const worldDir = dir.clone();
+      if (parent) {
+        const parentQuat = new THREE.Quaternion();
+        parent.getWorldQuaternion(parentQuat);
+        worldDir.applyQuaternion(parentQuat.invert());
+      }
+
+      const rest = restQuats.get(bone.name);
+      if (rest) bone.quaternion.copy(rest);
+
+      const deltaQuat = new THREE.Quaternion().setFromUnitVectors(localUp.clone().normalize(), worldDir);
+      bone.quaternion.premultiply(deltaQuat);
+    }
 
     const vid = document.getElementById("vid");
     const vidInput = document.getElementById("vidInput");
@@ -94,7 +154,8 @@
       const file = e.target.files[0];
       if (!file) return;
       vid.src = URL.createObjectURL(file);
-      setStatus("Video dipilih: " + file.name);
+      videoInfo = "Video dipilih: " + file.name;
+      renderStatus();
     };
 
     playBtn.onclick = () => {
@@ -122,7 +183,37 @@
           -lm.z * 2
         );
       });
+
+      const lm = results.poseLandmarks;
+      if (lm[11] && lm[12] && lm[23] && lm[24]) {
+        const midShoulder = new THREE.Vector3(
+          ((lm[11].x + lm[12].x) / 2 - 0.5) * 2,
+          -((lm[11].y + lm[12].y) / 2 - 0.5) * 2 + 1,
+          -((lm[11].z + lm[12].z) / 2) * 2
+        );
+        const midHip = new THREE.Vector3(
+          ((lm[23].x + lm[24].x) / 2 - 0.5) * 2,
+          -((lm[23].y + lm[24].y) / 2 - 0.5) * 2 + 1,
+          -((lm[23].z + lm[24].z) / 2) * 2
+        );
+        aimBone(mapped.spine, midHip, midShoulder, new THREE.Vector3(0, 1, 0));
+      }
+
+      if (lm[11] && lm[13]) {
+        aimBone(mapped.leftArm, joints[11].position, joints[13].position);
+      }
+      if (lm[12] && lm[14]) {
+        aimBone(mapped.rightArm, joints[12].position, joints[14].position);
+      }
+      if (lm[23] && lm[25]) {
+        aimBone(mapped.leftLeg, joints[23].position, joints[25].position);
+      }
+      if (lm[24] && lm[26]) {
+        aimBone(mapped.rightLeg, joints[24].position, joints[26].position);
+      }
     });
+
+    renderStatus();
 
     async function loop() {
       if (!vid.paused && !vid.ended && vid.readyState >= 2) {
