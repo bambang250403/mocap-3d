@@ -5,13 +5,20 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>3D Mocap Video</title>
   <style>
-    body { margin: 0; background: #111; color: #fff; font-family: sans-serif; }
+    body { margin: 0; background: #111; color: #fff; font-family: sans-serif; overflow: hidden; }
     #bar { position: fixed; top: 10px; left: 10px; z-index: 10; display: flex; gap: 8px; }
+    #status { position: fixed; bottom: 10px; left: 10px; right: 10px; z-index: 10; font-size: 12px; color: #ffd166; background: rgba(0,0,0,0.6); padding: 6px 8px; border-radius: 6px; }
     video { display: none; }
     canvas { display: block; width: 100vw; height: 100vh; }
   </style>
-  <script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/three@0.160.0/examples/js/loaders/GLTFLoader.js"></script>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+      }
+    }
+  </script>
   <script src="https://cdn.jsdelivr.net/npm/@mediapipe/pose/pose.js"></script>
 </head>
 <body>
@@ -19,8 +26,16 @@
     <input type="file" id="vidInput" accept="video/*" />
     <button id="playBtn">Putar</button>
   </div>
+  <div id="status">Memuat scene & model 3D...</div>
   <video id="vid" playsinline muted></video>
-  <script>
+
+  <script type="module">
+    import * as THREE from "three";
+    import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+
+    const statusEl = document.getElementById("status");
+    const setStatus = (msg) => { statusEl.textContent = msg; };
+
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 100);
     camera.position.set(0, 1.4, 3);
@@ -29,8 +44,8 @@
     renderer.setSize(innerWidth, innerHeight);
     document.body.appendChild(renderer.domElement);
 
-    scene.add(new THREE.AmbientLight(0xffffff, 1.2));
-    const dirLight = new THREE.DirectionalLight(0xffffff, 1.5);
+    scene.add(new THREE.AmbientLight(0xffffff, 1.4));
+    const dirLight = new THREE.DirectionalLight(0xffffff, 1.8);
     dirLight.position.set(2, 5, 3);
     scene.add(dirLight);
 
@@ -38,7 +53,7 @@
     scene.add(grid);
 
     const joints = [];
-    const geo = new THREE.SphereGeometry(0.06, 12, 12);
+    const geo = new THREE.SphereGeometry(0.05, 12, 12);
     const mat = new THREE.MeshBasicMaterial({ color: 0x00ffcc });
     for (let i = 0; i < 33; i++) {
       const m = new THREE.Mesh(geo, mat);
@@ -46,27 +61,29 @@
       joints.push(m);
     }
 
-    let robotModel = null;
-    const bones = {};
-    const loader = new THREE.GLTFLoader();
-
+    const loader = new GLTFLoader();
     loader.load(
-      './scifi-robot-rigged.glb',
+      "./scifi-robot-rigged.glb",
       (gltf) => {
-        robotModel = gltf.scene;
-        robotModel.position.set(0, 0, 0);
-        robotModel.scale.set(1, 1, 1);
-        scene.add(robotModel);
+        const model = gltf.scene;
+        const box = new THREE.Box3().setFromObject(model);
+        const size = box.getSize(new THREE.Vector3());
+        const maxDim = Math.max(size.x, size.y, size.z) || 1;
+        const scale = 1.6 / maxDim;
+        model.scale.setScalar(scale);
 
-        robotModel.traverse((obj) => {
-          if (obj.isBone) {
-            bones[obj.name] = obj;
-          }
-        });
-        console.log('Bones loaded:', Object.keys(bones));
+        box.setFromObject(model);
+        const center = box.getCenter(new THREE.Vector3());
+        model.position.set(-center.x, -box.min.y, -center.z);
+        scene.add(model);
+
+        setStatus("Model robot siap. Pilih video lalu tekan Putar.");
       },
       undefined,
-      (err) => console.error('Gagal memuat GLB:', err)
+      (err) => {
+        console.error(err);
+        setStatus("Gagal memuat ./scifi-robot-rigged.glb. Pastikan file ada di folder www.");
+      }
     );
 
     const vid = document.getElementById("vid");
@@ -77,6 +94,7 @@
       const file = e.target.files[0];
       if (!file) return;
       vid.src = URL.createObjectURL(file);
+      setStatus("Video dipilih: " + file.name);
     };
 
     playBtn.onclick = () => {
