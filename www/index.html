@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>3D Mocap Size Check</title>
+  <title>3D Mocap Size Match</title>
   <style>
     body { margin: 0; background: #16181d; color: #fff; font-family: sans-serif; overflow: hidden; }
     #bar { position: fixed; top: 10px; left: 10px; z-index: 10; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
@@ -195,14 +195,31 @@
       if (!results.poseLandmarks) return;
       const lm = results.poseLandmarks;
 
+      // Cari rentang koordinat normalisasi (0..1) dari landmark yang muncul di frame
+      let rawMinX = 1, rawMaxX = 0, rawMinY = 1, rawMaxY = 0;
+      lm.forEach((pt) => {
+        if (pt.x < rawMinX) rawMinX = pt.x;
+        if (pt.x > rawMaxX) rawMaxX = pt.x;
+        if (pt.y < rawMinY) rawMinY = pt.y;
+        if (pt.y > rawMaxY) rawMaxY = pt.y;
+      });
+
+      const spanX = Math.max(rawMaxX - rawMinX, 0.15);
+      const spanY = Math.max(rawMaxY - rawMinY, 0.2);
+      const centerX = (rawMinX + rawMaxX) * 0.5;
+
       let minX = Infinity, maxX = -Infinity;
       let minY = Infinity, maxY = -Infinity;
 
       lm.forEach((pt, idx) => {
         if (!joints[idx]) return;
-        const x = (pt.x - 0.5) * 2.2;
-        const y = THREE.MathUtils.clamp((1.0 - pt.y) * robotHeight, 0.05, robotHeight * 1.05);
-        const z = -pt.z * 1.4;
+        // Normalisasi relatif tinggi/lebar orang di video agar seukuran tubuh robot (1.90m)
+        const normX = (pt.x - centerX) / spanX;
+        const normY = (rawMaxY - pt.y) / spanY; // 0 = titik terendah pose, 1 = titik tertinggi pose
+
+        const x = normX * (robotHeight * 0.72);
+        const y = THREE.MathUtils.clamp(0.08 + normY * (robotHeight * 0.9), 0.05, robotHeight * 1.05);
+        const z = -pt.z * (robotHeight * 0.5);
         joints[idx].position.set(x, y, z);
 
         if (x < minX) minX = x;
